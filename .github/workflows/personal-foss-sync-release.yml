@@ -1,0 +1,531 @@
+name: Personal FOSS sync, test & release
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      sync_upstream:
+        description: '同步上游 d4rken-org/capod 的 main 分支'
+        type: boolean
+        default: true
+      publish_release:
+        description: '测试、构建与验签通过后发布 GitHub Release'
+        type: boolean
+        default: true
+      force_release:
+        description: '即使没有上游更新或当前提交已有 Release Tag，也强制发布'
+        type: boolean
+        default: false
+  push:
+    branches:
+      - personal-foss
+
+permissions:
+  contents: write
+
+concurrency:
+  group: personal-foss-sync-release
+  cancel-in-progress: false
+
+jobs:
+  sync-test-release:
+    name: Sync, test, build and release
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Resolve run mode
+        id: mode
+        env:
+          SYNC_UPSTREAM: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.sync_upstream) }}
+          PUBLISH_RELEASE: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
+          FORCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.force_release }}
+        run: |
+          set -euo pipefail
+          echo "SYNC_UPSTREAM=${SYNC_UPSTREAM}" >> "$GITHUB_ENV"
+          echo "PUBLISH_RELEASE=${PUBLISH_RELEASE}" >> "$GITHUB_ENV"
+          echo "FORCE_RELEASE=${FORCE_RELEASE}" >> "$GITHUB_ENV"
+          echo "SKIP_RUN=false" >> "$GITHUB_ENV"
+          echo "SKIP_RELEASE=false" >> "$GITHUB_ENV"
+          echo "SIGNING_ENABLED=false" >> "$GITHUB_ENV"
+          echo "PERSONAL_FOSS_CHANGED=false" >> "$GITHUB_ENV"
+          echo "事件：${GITHUB_EVENT_NAME}；同步上游：${SYNC_UPSTREAM}；发布 Release：${PUBLISH_RELEASE}；强制发布：${FORCE_RELEASE}"
+
+      - name: Checkout personal-foss
+        uses: actions/checkout@v4
+        with:
+          ref: personal-foss
+          fetch-depth: 0
+          token: ${{ secrets.CAPOD_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+          persist-credentials: true
+
+      - name: Prepare git state
+        id: prepare
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --tags origin main personal-foss
+          if ! git remote get-url upstream >/dev/null 2>&1; then
+            git remote add upstream "https://github.com/d4rken-org/capod.git"
+          fi
+          echo "ORIGIN_MAIN_SHA=$(git rev-parse origin/main)" >> "$GITHUB_ENV"
+          if [[ "${SYNC_UPSTREAM}" == "true" ]]; then
+            git fetch upstream main
+            echo "UPSTREAM_MAIN_SHA=$(git rev-parse upstream/main)" >> "$GITHUB_ENV"
+          else
+            echo "UPSTREAM_MAIN_SHA=$(git rev-parse origin/main)" >> "$GITHUB_ENV"
+          fi
+          if [[ "$(git rev-parse HEAD)" != "$(git rev-parse origin/personal-foss)" ]]; then
+            echo "PERSONAL_FOSS_CHANGED=true" >> "$GITHUB_ENV"
+          fi
+          echo "HEAD：$(git rev-parse HEAD)"
+          echo "origin/personal-foss：$(git rev-parse origin/personal-foss)"
+
+      - name: Check upstream and decide whether to skip
+        id: upstream
+        if: success() && env.SYNC_UPSTREAM == 'true'
+        run: |
+          set -euo pipefail
+          UPSTREAM_MAIN_SHA="$(git rev-parse upstream/main)"
+          ORIGIN_MAIN_SHA="$(git rev-parse origin/main)"
+          if ! git merge-base --is-ancestor origin/main upstream/main; then
+            echo "::error::origin/main 不是 upstream/main 的祖先，main 必须是纯净上游镜像，禁止个人提交。"
+            exit 1
+          fi
+          UPSTREAM_UPDATED=false
+          if [[ "$(git rev-list --count "${ORIGIN_MAIN_SHA}..${UPSTREAM_MAIN_SHA}")" -gt 0 ]]; then
+            UPSTREAM_UPDATED=true
+          fi
+          UPSTREAM_ALREADY_MERGED=false
+          if git merge-base --is-ancestor "${UPSTREAM_MAIN_SHA}" HEAD; then
+            UPSTREAM_ALREADY_MERGED=true
+          fi
+          TAG_AT_HEAD="$(git tag --points-at HEAD --list 'personal-v*' | head -n 1 || true)"
+          echo "UPSTREAM_MAIN_SHA=${UPSTREAM_MAIN_SHA}" >> "$GITHUB_ENV"
+          echo "ORIGIN_MAIN_SHA=${ORIGIN_MAIN_SHA}" >> "$GITHUB_ENV"
+          echo "UPSTREAM_UPDATED=${UPSTREAM_UPDATED}" >> "$GITHUB_ENV"
+          echo "UPSTREAM_ALREADY_MERGED=${UPSTREAM_ALREADY_MERGED}" >> "$GITHUB_ENV"
+          echo "TAG_AT_HEAD=${TAG_AT_HEAD}" >> "$GITHUB_ENV"
+          echo "upstream/main：${UPSTREAM_MAIN_SHA} ($(git log -1 --format='%h %s' "${UPSTREAM_MAIN_SHA}"))"
+          echo "origin/main：${ORIGIN_MAIN_SHA}"
+          echo "上游相对 origin/main 有新提交：${UPSTREAM_UPDATED}"
+          echo "upstream/main 已合入 personal-foss：${UPSTREAM_ALREADY_MERGED}"
+          echo "当前提交上的个人 Release Tag：${TAG_AT_HEAD:-无}"
+          {
+            echo "## CAPod 上游检查"
+            echo ""
+            echo "- upstream/main：\`${UPSTREAM_MAIN_SHA}\`"
+            echo "- origin/main：\`${ORIGIN_MAIN_SHA}\`"
+            echo "- 上游有新提交：\`${UPSTREAM_UPDATED}\`"
+            echo "- upstream/main 已合入 personal-foss：\`${UPSTREAM_ALREADY_MERGED}\`"
+            echo "- 当前提交已有个人 Release Tag：\`${TAG_AT_HEAD:-无}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "${UPSTREAM_UPDATED}" == "false" && "${UPSTREAM_ALREADY_MERGED}" == "true" && "${FORCE_RELEASE}" != "true" && -n "${TAG_AT_HEAD}" ]]; then
+            echo "SKIP_RUN=true" >> "$GITHUB_ENV"
+            echo "没有上游更新，当前提交已有 Release Tag \`${TAG_AT_HEAD}\`，且未强制发布；跳过本次运行。"
+            {
+              echo ""
+              echo "**结论：没有上游更新且当前提交已发布，跳过测试、构建与发布。**"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Fast-forward origin/main mirror
+        id: sync_origin_main
+        if: success() && env.SYNC_UPSTREAM == 'true' && env.SKIP_RUN != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/capod-ci-logs"
+          if [[ "${UPSTREAM_UPDATED}" != "true" ]]; then
+            echo "origin/main 已包含 upstream/main，无需同步。"
+            exit 0
+          fi
+          LOG="$RUNNER_TEMP/capod-ci-logs/origin-main-sync-error.log"
+          echo "尝试将 origin/main fast-forward 到 upstream/main (${UPSTREAM_MAIN_SHA})..."
+          if git push origin "upstream/main:main" >"$LOG" 2>&1; then
+            cat "$LOG"
+            git fetch origin main
+            echo "origin/main 已更新到 $(git rev-parse origin/main)"
+            exit 0
+          fi
+          cat "$LOG"
+          {
+            echo "::error::无法 fast-forward origin/main。"
+            echo "如果本次同步包含 .github/workflows/ 变更，默认 GITHUB_TOKEN 可能没有 workflow 权限。"
+            echo "请配置 CAPOD_SYNC_TOKEN（具备 Contents 与 Workflows 写权限的 PAT）后重试。"
+            echo "upstream/main：${UPSTREAM_MAIN_SHA}"
+            echo "origin/main：$(git rev-parse origin/main)"
+          } | tee "$RUNNER_TEMP/capod-ci-logs/sync-token-hint.log"
+          {
+            echo "## CAPod origin/main 同步失败"
+            echo ""
+            echo "无法将 \`origin/main\` fast-forward 到 \`upstream/main\`。"
+            echo ""
+            echo "若同步包含 \`.github/workflows/\` 变更，请配置 \`CAPOD_SYNC_TOKEN\`（Contents + Workflows 写权限的 PAT）。"
+            echo ""
+            echo "错误日志见本次 Job 日志以及 \`origin-main-sync-error.log\`。"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: Merge upstream/main into personal-foss
+        id: merge_upstream
+        if: success() && env.SYNC_UPSTREAM == 'true' && env.SKIP_RUN != 'true' && env.UPSTREAM_ALREADY_MERGED != 'true'
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/capod-ci-logs"
+          LOG="$RUNNER_TEMP/capod-ci-logs/merge-conflict.log"
+          if git merge --no-edit upstream/main; then
+            echo "已合并 upstream/main 到 personal-foss。"
+            if [[ "$(git rev-parse HEAD)" != "$(git rev-parse origin/personal-foss)" ]]; then
+              echo "PERSONAL_FOSS_CHANGED=true" >> "$GITHUB_ENV"
+            else
+              echo "PERSONAL_FOSS_CHANGED=false" >> "$GITHUB_ENV"
+            fi
+            echo "合并后 HEAD：$(git rev-parse HEAD)"
+            exit 0
+          fi
+          {
+            echo "== git status =="
+            git status
+            echo ""
+            echo "== 冲突文件（git diff --name-only --diff-filter=U）=="
+            git diff --name-only --diff-filter=U
+            echo ""
+            echo "== 完整冲突 diff（git diff）=="
+            git diff
+            echo ""
+            echo "== 上游新增提交（git log --oneline HEAD..upstream/main）=="
+            git log --oneline HEAD..upstream/main
+          } > "$LOG" 2>&1
+          CONFLICT_FILES="$(git diff --name-only --diff-filter=U)"
+          {
+            echo "## CAPod 上游合并冲突"
+            echo ""
+            echo "将 \`upstream/main\` (\`${UPSTREAM_MAIN_SHA}\`) 合并到 \`personal-foss\` 时发生冲突，已中止合并。"
+            echo ""
+            echo "冲突文件："
+            echo '```'
+            printf '%s\n' "$CONFLICT_FILES"
+            echo '```'
+            echo ""
+            echo "完整日志见 Artifact \`capod-merge-conflict-${GITHUB_RUN_ID}\`。"
+          } >> "$GITHUB_STEP_SUMMARY"
+          git merge --abort
+          exit 1
+
+      - name: Upload merge conflict log
+        if: failure() && steps.merge_upstream.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: capod-merge-conflict-${{ github.run_id }}
+          path: ${{ runner.temp }}/capod-ci-logs/merge-conflict.log
+          if-no-files-found: warn
+          retention-days: 30
+          overwrite: true
+
+      - name: Set up JDK 17
+        if: success() && env.SKIP_RUN != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        if: success() && env.SKIP_RUN != 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run FOSS unit tests
+        id: unit_tests
+        if: success() && env.SKIP_RUN != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/capod-ci-logs"
+          ./gradlew :app:testFossDebugUnitTest --stacktrace 2>&1 | tee "$RUNNER_TEMP/capod-ci-logs/unit-test.log"
+
+      - name: Upload unit test failure reports
+        if: failure() && steps.unit_tests.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: capod-unit-test-failure-${{ github.run_id }}
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+            ${{ runner.temp }}/capod-ci-logs/
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
+
+      - name: Summarize unit test failure
+        if: failure() && steps.unit_tests.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          {
+            echo "## CAPod 单元测试失败"
+            echo ""
+            echo "任务：\`:app:testFossDebugUnitTest\`"
+            echo ""
+            echo '```'
+            tail -n 80 "$RUNNER_TEMP/capod-ci-logs/unit-test.log" || true
+            echo '```'
+            echo ""
+            echo "完整报告与日志见 Artifact \`capod-unit-test-failure-${{ github.run_id }}\`。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Validate signing secrets
+        id: signing
+        if: success() && env.SKIP_RUN != 'true'
+        env:
+          CAPOD_KEYSTORE_BASE64: ${{ secrets.CAPOD_KEYSTORE_BASE64 }}
+          CAPOD_KEYSTORE_PASSWORD: ${{ secrets.CAPOD_KEYSTORE_PASSWORD }}
+          CAPOD_KEY_ALIAS: ${{ secrets.CAPOD_KEY_ALIAS }}
+          CAPOD_KEY_PASSWORD: ${{ secrets.CAPOD_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          names=(CAPOD_KEYSTORE_BASE64 CAPOD_KEYSTORE_PASSWORD CAPOD_KEY_ALIAS CAPOD_KEY_PASSWORD)
+          missing=()
+          for name in "${names[@]}"; do
+            value="${!name:-}"
+            value="${value//[[:space:]]/}"
+            if [[ -z "$value" ]]; then
+              missing+=("$name")
+            fi
+          done
+          if (( ${#missing[@]} == 0 )); then
+            echo "SIGNING_ENABLED=true" >> "$GITHUB_ENV"
+            echo "四个签名 Secrets 均已提供，将构建并验签 APK。"
+          elif (( ${#missing[@]} == 4 )); then
+            if [[ "${PUBLISH_RELEASE}" == "true" ]]; then
+              echo "::error::发布模式必须提供全部 4 个签名 Secrets；当前全部缺失。绝不发布未签名 APK。"
+              echo "缺少：${names[*]}"
+              exit 1
+            fi
+            echo "SIGNING_ENABLED=false" >> "$GITHUB_ENV"
+            echo "未提供签名 Secrets，验证模式将构建 unsigned APK（仅验证可构建性）。"
+          else
+            echo "::error::签名 Secrets 不完整，必须同时提供全部 4 项或全部留空。缺少：${missing[*]}"
+            exit 1
+          fi
+
+      - name: Decode personal keystore
+        id: keystore
+        if: success() && env.SKIP_RUN != 'true' && env.SIGNING_ENABLED == 'true'
+        env:
+          CAPOD_KEYSTORE_BASE64: ${{ secrets.CAPOD_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          KEYSTORE="$RUNNER_TEMP/capod-personal.jks"
+          printf '%s' "$CAPOD_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE"
+          chmod 600 "$KEYSTORE"
+          if [[ ! -s "$KEYSTORE" ]]; then
+            echo "::error::解码后的 keystore 为空，请检查 CAPOD_KEYSTORE_BASE64。"
+            exit 1
+          fi
+          echo "CAPOD_KEYSTORE_PATH=$KEYSTORE" >> "$GITHUB_ENV"
+          echo "已将 keystore 解码到 $KEYSTORE（权限 600）。"
+
+      - name: Build FOSS release APK
+        id: build
+        if: success() && env.SKIP_RUN != 'true'
+        env:
+          CAPOD_KEYSTORE_PASSWORD: ${{ secrets.CAPOD_KEYSTORE_PASSWORD }}
+          CAPOD_KEY_ALIAS: ${{ secrets.CAPOD_KEY_ALIAS }}
+          CAPOD_KEY_PASSWORD: ${{ secrets.CAPOD_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/capod-ci-logs"
+          rm -rf app/build/outputs/apk/foss/release
+          ./gradlew :app:assembleFossRelease --stacktrace 2>&1 | tee "$RUNNER_TEMP/capod-ci-logs/release-build.log"
+
+      - name: Verify APK contract and signature
+        id: verify
+        if: success() && env.SKIP_RUN != 'true'
+        run: |
+          set -euo pipefail
+          OUT_DIR="app/build/outputs/apk/foss/release"
+          APK_PATTERN="eu.darken.capod.foss.personal-*-FOSS-RELEASE.apk"
+          if [[ ! -d "$OUT_DIR" ]]; then
+            echo "::error::APK 输出目录不存在：$OUT_DIR"
+            exit 1
+          fi
+          mapfile -t APKS < <(find "$OUT_DIR" -maxdepth 1 -type f -name "$APK_PATTERN" | sort)
+          if (( ${#APKS[@]} != 1 )); then
+            echo "::error::期望恰好 1 个 APK 匹配 ${APK_PATTERN}，实际找到 ${#APKS[@]} 个。"
+            printf '找到：%s\n' "${APKS[@]}"
+            exit 1
+          fi
+          APK="${APKS[0]}"
+          echo "APK：$APK"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [[ -z "$SDK_ROOT" ]]; then
+            echo "::error::未设置 ANDROID_SDK_ROOT/ANDROID_HOME，无法定位 aapt2/apksigner。"
+            exit 1
+          fi
+          BUILD_TOOLS=""
+          for candidate in "$SDK_ROOT/build-tools/36.0.0" "$SDK_ROOT"/build-tools/36.*; do
+            if [[ -d "$candidate" && -x "$candidate/aapt2" ]]; then
+              BUILD_TOOLS="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$BUILD_TOOLS" ]]; then
+            echo "未找到 build-tools/36.*，尝试通过 sdkmanager 安装 build-tools;36.0.0..."
+            SDKMANAGER=""
+            for candidate in "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager; do
+              if [[ -x "$candidate" ]]; then
+                SDKMANAGER="$candidate"
+                break
+              fi
+            done
+            if [[ -n "$SDKMANAGER" ]]; then
+              yes | "$SDKMANAGER" "build-tools;36.0.0" >/dev/null 2>&1 || true
+              if [[ -x "$SDK_ROOT/build-tools/36.0.0/aapt2" ]]; then
+                BUILD_TOOLS="$SDK_ROOT/build-tools/36.0.0"
+              fi
+            fi
+          fi
+          if [[ -z "$BUILD_TOOLS" || ! -x "$BUILD_TOOLS/aapt2" ]]; then
+            echo "::error::未找到 Android SDK build-tools 36.*（优先 36.0.0）。"
+            exit 1
+          fi
+          AAPT2="$BUILD_TOOLS/aapt2"
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          echo "build-tools：$BUILD_TOOLS"
+          # aapt2 dump badging：校验包名与应用名
+          BADGING="$("$AAPT2" dump badging "$APK")"
+          if ! grep -q "^package: name='eu.darken.capod.foss.personal'" <<<"$BADGING"; then
+            echo "::error::APK 包名不是 eu.darken.capod.foss.personal。"
+            echo "$BADGING" | head -n 5
+            exit 1
+          fi
+          if ! grep -q "^application-label:'CAPod Personal'" <<<"$BADGING"; then
+            echo "::error::APK 应用名不是 CAPod Personal。"
+            echo "$BADGING" | grep -E '^application-label' || true
+            exit 1
+          fi
+          # aapt2 dump permissions：校验 BILLING 权限
+          PERMISSIONS="$("$AAPT2" dump permissions "$APK")"
+          if grep -q "com.android.vending.BILLING" <<<"$PERMISSIONS"; then
+            echo "::error::APK 仍包含 com.android.vending.BILLING 权限。"
+            exit 1
+          fi
+          if [[ "${SIGNING_ENABLED}" == "true" ]]; then
+            # apksigner verify --verbose --print-certs：严格验签
+            "$APKSIGNER" verify --verbose --print-certs "$APK"
+            SIGNATURE_STATUS="已验签"
+          else
+            echo "未启用签名（验证模式），跳过 apksigner 校验。"
+            SIGNATURE_STATUS="未签名（仅验证构建）"
+          fi
+          VERSION_NAME="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$BADGING" | head -n 1)"
+          if [[ -z "$VERSION_NAME" ]]; then
+            VERSION_NAME="$(awk '{print $1; exit}' VERSION)"
+          fi
+          SHORT_SHA="$(git rev-parse --short=12 HEAD)"
+          SHA256_FILE="${APK}.sha256"
+          ( cd "$(dirname "$APK")" && sha256sum "$(basename "$APK")" > "$(basename "$SHA256_FILE")" )
+          {
+            echo "APK_PATH=$APK"
+            echo "APK_SHA256_PATH=$SHA256_FILE"
+            echo "VERSION_NAME=$VERSION_NAME"
+            echo "SHORT_SHA=$SHORT_SHA"
+          } >> "$GITHUB_ENV"
+          {
+            echo "## CAPod FOSS Release 产物核验"
+            echo ""
+            echo "- APK：\`$APK\`"
+            echo "- 包名：\`eu.darken.capod.foss.personal\`"
+            echo "- 应用名：\`CAPod Personal\`"
+            echo "- BILLING 权限：不存在"
+            echo "- 签名：$SIGNATURE_STATUS"
+            echo "- versionName：\`$VERSION_NAME\`"
+            echo "- commit：\`$SHORT_SHA\`"
+            echo "- SHA-256："
+            echo '```'
+            cat "$SHA256_FILE"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Compute release tag
+        id: release_tag
+        if: success() && env.SKIP_RUN != 'true' && env.PUBLISH_RELEASE == 'true'
+        run: |
+          set -euo pipefail
+          if [[ "${FORCE_RELEASE}" != "true" ]]; then
+            EXISTING_TAG="$(git tag --points-at HEAD --list 'personal-v*' | head -n 1 || true)"
+            if [[ -n "$EXISTING_TAG" ]]; then
+              echo "SKIP_RELEASE=true" >> "$GITHUB_ENV"
+              echo "当前提交已有 Release Tag \`$EXISTING_TAG\` 且未强制发布，跳过 push/release。"
+              exit 0
+            fi
+          fi
+          BASE_TAG="personal-v${VERSION_NAME}-${SHORT_SHA}"
+          TAG="$BASE_TAG"
+          n=1
+          while git rev-parse -q --verify "refs/tags/$TAG" >/dev/null 2>&1; do
+            TAG="${BASE_TAG}-r${n}"
+            n=$((n + 1))
+          done
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "Release Tag：$TAG"
+
+      - name: Push verified personal-foss
+        id: push
+        if: success() && env.SKIP_RUN != 'true' && env.PUBLISH_RELEASE == 'true' && env.SKIP_RELEASE != 'true'
+        run: |
+          set -euo pipefail
+          if [[ "${PERSONAL_FOSS_CHANGED}" != "true" ]]; then
+            echo "没有新的 personal-foss 提交需要推送。"
+            exit 0
+          fi
+          if ! git push origin HEAD:personal-foss; then
+            echo "::error::推送 personal-foss 失败。若本次包含 .github/workflows/ 变更，请配置 CAPOD_SYNC_TOKEN。"
+            exit 1
+          fi
+          echo "已推送 personal-foss 到 origin。"
+
+      - name: Publish GitHub Release
+        id: release
+        if: success() && env.SKIP_RUN != 'true' && env.PUBLISH_RELEASE == 'true' && env.SKIP_RELEASE != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.CAPOD_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          NOTES="$RUNNER_TEMP/capod-release-notes.md"
+          UPSTREAM_BASELINE="${UPSTREAM_MAIN_SHA:-$(git rev-parse origin/main)}"
+          PERSONAL_COMMITS="$(git log --oneline --no-merges "${UPSTREAM_BASELINE}..HEAD" | sed 's/^/- /')"
+          if [[ -z "$PERSONAL_COMMITS" ]]; then
+            PERSONAL_COMMITS="- （无额外个人提交）"
+          fi
+          CHECKSUM="$(cat "$APK_SHA256_PATH")"
+          {
+            printf '# CAPod Personal %s\n\n' "$VERSION_NAME"
+            printf '## 版本信息\n\n'
+            printf -- '- versionName：`%s`\n' "$VERSION_NAME"
+            printf -- '- 当前提交：`%s`\n' "$SHORT_SHA"
+            printf -- '- 上游基线：`%s`\n' "$UPSTREAM_BASELINE"
+            printf -- '- 构建时间：%s\n\n' "$(date -u +'%Y-%m-%d %H:%M UTC')"
+            printf '## 个人定制提交\n\n'
+            printf '%s\n\n' "$PERSONAL_COMMITS"
+            printf '## 许可证与源码\n\n'
+            printf -- '- 本项目基于 [d4rken-org/capod](https://github.com/d4rken-org/capod)，原始版权归 d4rken 及贡献者所有。\n'
+            printf -- '- 以 GNU General Public License v3.0（GPL-3.0）分发，完整文本见仓库 `LICENSE`。\n'
+            printf -- '- 个人定制与对应源码：[G1deonChan/capod personal-foss](https://github.com/G1deonChan/capod/tree/personal-foss)，提交 `%s`。\n' "$SHORT_SHA"
+            printf -- '- 非 GPL 第三方组件的许可文本随 APK 打包在 `META-INF/capod-personal/`，并记录于 `README.personal-foss.md`。\n\n'
+            printf '## 安装与校验\n\n'
+            printf -- '- 包名：`eu.darken.capod.foss.personal`，可与官方 `eu.darken.capod` 同机共存。\n'
+            printf -- '- 最低 Android 8.0（API 26），targetSdk 36。\n'
+            printf -- '- 升级必须使用同一签名密钥；丢失密钥将无法覆盖安装。\n'
+            printf -- '- SHA-256：\n'
+            printf '```\n%s\n```\n\n' "$CHECKSUM"
+            printf '## 免责声明\n\n'
+            printf '本构建为个人使用，不提供任何担保，也不代表上游作者 d4rken 的官方发布。AirPods 是 Apple Inc. 的商标。\n'
+          } > "$NOTES"
+          gh release create "$RELEASE_TAG" "$APK_PATH" "$APK_SHA256_PATH" \
+            --title "CAPod Personal ${VERSION_NAME}" \
+            --notes-file "$NOTES" \
+            --target "$(git rev-parse HEAD)"
+
+      - name: Remove decoded keystore
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/capod-personal.jks"
+          echo "已删除临时 keystore（如存在）。"
