@@ -258,6 +258,140 @@ def check_workflow_structure(report: Report, workflow: dict[str, Any], text: str
             "checkout token 优先 CAPOD_SYNC_TOKEN 并回退 GITHUB_TOKEN",
         )
 
+    setup_java = next(
+        (
+            step
+            for step in iter_steps(workflow)
+            if str(step.get("uses", "")).startswith("actions/setup-java@")
+        ),
+        None,
+    )
+    report.check(
+        setup_java is not None
+        and str(setup_java.get("uses")) == "actions/setup-java@v5",
+        "使用 actions/setup-java@v5",
+        str(setup_java.get("uses")) if setup_java else "缺失",
+    )
+
+    setup_gradle = next(
+        (
+            step
+            for step in iter_steps(workflow)
+            if str(step.get("uses", "")).startswith("gradle/actions/setup-gradle@")
+        ),
+        None,
+    )
+    report.check(
+        setup_gradle is not None
+        and str(setup_gradle.get("uses")) == "gradle/actions/setup-gradle@v5",
+        "使用 gradle/actions/setup-gradle@v5",
+        str(setup_gradle.get("uses")) if setup_gradle else "缺失",
+    )
+
+    mirror = find_step(workflow, "robolectric_mirror")
+    report.check(mirror is not None, "存在 Robolectric Maven Central 镜像配置步骤")
+    if mirror:
+        run = step_run(mirror)
+        report.check(
+            "curl" in run
+            and "https://maven-central.storage-download.googleapis.com/maven2" in run,
+            "镜像步骤使用 curl 探测 Google Maven Central 镜像",
+        )
+        report.check(
+            "android-all-instrumented/13-robolectric-9030017-i7" in run,
+            "镜像探测覆盖云端失败的 Robolectric 坐标",
+        )
+        report.check(
+            "init.d" in run
+            and "capod-personal-robolectric-mirror.gradle" in run
+            and "robolectric.dependency.repo.url" in run
+            and "tasks.withType(Test).configureEach" in run,
+            "镜像可达时写入 Gradle init 脚本并设置 Robolectric 仓库",
+        )
+        report.check(
+            "::warning::" in run,
+            "镜像不可达时仅警告并回退",
+        )
+
+    restore = find_step(workflow, "robolectric_cache_restore")
+    report.check(restore is not None, "存在 Robolectric jar 缓存恢复步骤")
+    if restore:
+        report.check(
+            str(restore.get("uses", "")) == "actions/cache/restore@v4",
+            "Robolectric 缓存使用 actions/cache/restore@v4",
+        )
+        with_ = restore.get("with") or {}
+        report.check(
+            str(with_.get("path", "")) == "~/.m2/repository/org/robolectric",
+            "Robolectric 缓存恢复路径正确",
+        )
+        key = str(with_.get("key", ""))
+        restore_keys = str(with_.get("restore-keys", ""))
+        report.check(
+            "${{ runner.os }}-capod-robolectric-" in key
+            and "${{ runner.os }}-capod-robolectric-" in restore_keys,
+            "Robolectric 缓存按 runner.os 前缀恢复",
+        )
+
+    list_restored = find_step(workflow, "robolectric_cache_list")
+    report.check(list_restored is not None, "测试前记录已恢复的 Robolectric jar 清单")
+    if list_restored:
+        report.check(
+            "robolectric-jars-restored.txt" in step_run(list_restored),
+            "测试前记录已恢复 jar 清单",
+        )
+
+    new_jars = find_step(workflow, "robolectric_new_jars")
+    report.check(new_jars is not None, "测试后检测新增 Robolectric jar")
+    if new_jars:
+        run = step_run(new_jars)
+        report.check(
+            "comm -13" in run and "ROBOLECTRIC_JARS_ADDED" in run,
+            "仅统计本次新增的 Robolectric jar",
+        )
+
+    save = find_step(workflow, "robolectric_cache_save")
+    report.check(save is not None, "存在 Robolectric jar 缓存保存步骤")
+    if save:
+        report.check(
+            str(save.get("uses", "")) == "actions/cache/save@v4",
+            "Robolectric 缓存使用 actions/cache/save@v4",
+        )
+        with_ = save.get("with") or {}
+        report.check(
+            str(with_.get("path", "")) == "~/.m2/repository/org/robolectric",
+            "Robolectric 缓存保存路径正确",
+        )
+        save_if = str(save.get("if", ""))
+        report.check(
+            "always()" in save_if
+            and "SKIP_RUN" in save_if
+            and "ROBOLECTRIC_JARS_ADDED != '0'" in save_if,
+            "Robolectric 缓存仅在测试后新增 jar 时保存",
+        )
+
+    step_ids = {
+        step.get("id"): index
+        for index, step in enumerate(iter_steps(workflow))
+        if step.get("id")
+    }
+    order = [
+        "robolectric_mirror",
+        "robolectric_cache_restore",
+        "robolectric_cache_list",
+        "unit_tests",
+        "robolectric_new_jars",
+        "robolectric_cache_save",
+    ]
+    order_ok = all(step_ids.get(step_id, -1) >= 0 for step_id in order) and all(
+        step_ids[order[index]] < step_ids[order[index + 1]]
+        for index in range(len(order) - 1)
+    )
+    report.check(
+        order_ok,
+        "Robolectric 步骤顺序正确（镜像/恢复 → 测试 → 增量保存）",
+    )
+
     run_text = "\n".join(step_run(step) for step in iter_steps(workflow))
     workflow_text = text
 
@@ -384,6 +518,30 @@ def check_workflow_structure(report: Report, workflow: dict[str, Any], text: str
             "测试失败 Artifact 使用 if: failure()",
         )
 
+    fallback_upload = find_upload_step(workflow, "capod-ci-failure")
+    report.check(fallback_upload is not None, "存在兜底失败日志 Artifact 上传步骤")
+    if fallback_upload:
+        with_ = fallback_upload.get("with") or {}
+        report.check(
+            str(with_.get("name", "")) == "capod-ci-failure-${{ github.run_id }}",
+            "兜底失败日志 Artifact 名称正确",
+        )
+        report.check(
+            str(with_.get("path", "")) == "${{ runner.temp }}/capod-ci-logs/",
+            "兜底失败日志 Artifact 路径正确",
+        )
+        report.check(
+            str(with_.get("retention-days")) == "14",
+            "兜底失败日志 Artifact 保留 14 天",
+        )
+        fallback_if = str(fallback_upload.get("if", ""))
+        report.check(
+            "failure()" in fallback_if
+            and "steps.merge_upstream.outcome != 'failure'" in fallback_if
+            and "steps.unit_tests.outcome != 'failure'" in fallback_if,
+            "兜底失败日志排除合并冲突与单元测试失败",
+        )
+
     signing = find_step(workflow, "signing")
     report.check(signing is not None, "存在签名 Secrets 校验步骤")
     if signing:
@@ -468,6 +626,8 @@ def check_workflow_structure(report: Report, workflow: dict[str, Any], text: str
             step
             for step in iter_steps(workflow)
             if "always()" in str(step.get("if", ""))
+            and "rm -f" in step_run(step)
+            and "capod-personal.jks" in step_run(step)
         ),
         None,
     )
@@ -615,6 +775,11 @@ def check_sources(report: Report, workflow_text: str) -> None:
         "apksigner": "apksigner",
         "BILLING": "BILLING",
         "CAPOD_SYNC_TOKEN": "CAPOD_SYNC_TOKEN",
+        "Robolectric 镜像": "maven-central.storage-download.googleapis.com",
+        "Robolectric 缓存": "~/.m2/repository/org/robolectric",
+        "兜底日志 Artifact": "capod-ci-failure",
+        "setup-java v5": "actions/setup-java@v5",
+        "setup-gradle v5": "gradle/actions/setup-gradle@v5",
         "APK 模式": APK_PATTERN,
         "Application ID": APP_ID,
         "应用名": APP_NAME,
@@ -772,131 +937,141 @@ def check_git_state(report: Report) -> None:
             f"当前分支：{branch}",
         )
 
-    log = run_git(
-        "log",
-        "--diff-filter=A",
-        "--format=%H",
-        "--",
-        WORKFLOW_POSIX,
-        check=False,
+    ancestor = run_git(
+        "merge-base", "--is-ancestor", STAGE1_SHA, "HEAD", check=False
     )
-    commits = [line.strip() for line in log.stdout.splitlines() if line.strip()]
-    stage2 = commits[-1] if commits else None
+    report.check(
+        ancestor.returncode == 0,
+        "阶段 1 是 HEAD 的祖先",
+        ancestor.stderr.strip(),
+    )
 
-    if stage2:
-        report.check(True, f"找到阶段 2 提交：{stage2[:12]}")
-        parent = run_git(
-            "rev-parse", "--verify", f"{stage2}^", check=False
-        ).stdout.strip()
-        report.check(
-            parent == STAGE1_SHA,
-            "阶段 2 提交的父提交为阶段 1",
-            parent or "未知",
-        )
+    range_spec = f"{STAGE1_SHA}..HEAD"
+    rev_list = run_git("rev-list", "--reverse", range_spec, check=False)
+    commits = [line.strip() for line in rev_list.stdout.splitlines() if line.strip()]
+    report.check(
+        bool(commits),
+        f"阶段 2 提交范围 {range_spec} 非空",
+        rev_list.stderr.strip() or "无提交",
+    )
 
-        diff = run_git(
-            "diff", "--name-status", f"{stage2}^", stage2, check=False
-        )
-        entries: list[tuple[str, str]] = []
-        for line in diff.stdout.splitlines():
+    per_commit_bad: list[str] = []
+    for commit in commits:
+        parents = run_git(
+            "rev-list", "--parents", "-n", "1", commit, check=False
+        ).stdout.split()[1:]
+        if parents:
+            diff_args = ["diff", "--name-status", "--no-renames", parents[0], commit]
+        else:
+            diff_args = [
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "--name-status",
+                "--no-renames",
+                "-r",
+                commit,
+            ]
+        changed_output = run_git(*diff_args, check=False).stdout
+        changed_paths: list[str] = []
+        for line in changed_output.splitlines():
             if not line.strip():
                 continue
             parts = line.split("\t", 1)
             if len(parts) == 2:
-                entries.append((parts[0], parts[1]))
-        actual = {path for status, path in entries if status.startswith("A")}
-        report.check(
-            len(entries) == 3
-            and actual == NEW_FILES
-            and all(status.startswith("A") for status, _ in entries),
-            "阶段 2 提交只新增 3 个文件",
-            diff.stdout.strip(),
-        )
+                changed_paths.append(parts[1])
+        extras = sorted(set(changed_paths) - NEW_FILES)
+        if extras:
+            per_commit_bad.append(f"{commit[:12]}: {', '.join(extras)}")
+    report.check(
+        bool(commits) and not per_commit_bad,
+        f"{range_spec} 的每个提交仅涉及 3 个阶段 2 文件",
+        "; ".join(per_commit_bad)
+        or ", ".join(commit[:12] for commit in commits),
+    )
 
-        readme_diff = run_git(
+    diff = run_git(
+        "diff",
+        "--name-status",
+        "--no-renames",
+        STAGE1_SHA,
+        "HEAD",
+        check=False,
+    )
+    entries: list[tuple[str, str]] = []
+    for line in diff.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t", 1)
+        if len(parts) == 2:
+            entries.append((parts[0], parts[1]))
+    changed_files = {path for _, path in entries}
+    report.check(
+        changed_files == NEW_FILES,
+        f"{range_spec} 恰好新增/修改 3 个阶段 2 文件",
+        diff.stdout.strip(),
+    )
+    report.check(
+        all(status in {"A", "M"} for status, _ in entries),
+        "阶段 2 只新增或修改文件，没有删除/重命名",
+        diff.stdout.strip(),
+    )
+
+    readme_diff = run_git(
+        "diff",
+        "--name-only",
+        STAGE1_SHA,
+        "HEAD",
+        "--",
+        "README.md",
+        check=False,
+    ).stdout.strip()
+    report.check(not readme_diff, "上游 README.md 未被修改", readme_diff)
+
+    workflow_diff = [
+        path
+        for path in run_git(
             "diff",
             "--name-only",
-            f"{stage2}^",
-            stage2,
-            "--",
-            "README.md",
-            check=False,
-        ).stdout.strip()
-        report.check(not readme_diff, "上游 README.md 未被修改", readme_diff)
-
-        workflow_diff = run_git(
-            "diff",
-            "--name-only",
-            f"{stage2}^",
-            stage2,
+            STAGE1_SHA,
+            "HEAD",
             "--",
             ".github/workflows",
             check=False,
         ).stdout.splitlines()
-        report.check(
-            workflow_diff == [WORKFLOW_POSIX],
-            "上游既有 .github/workflows/*.yml 未被修改",
-            ", ".join(workflow_diff),
-        )
-
-        stage1_files = set(
-            run_git(
-                "diff", "--name-only", f"main..{STAGE1_SHA}", check=False
-            ).stdout.splitlines()
-        )
-        stage2_files = {path for _, path in entries}
-        overlap = sorted(stage1_files & stage2_files)
-        report.check(
-            not overlap,
-            f"阶段 1 的 {len(stage1_files)} 个文件未被修改",
-            ", ".join(overlap),
-        )
-
-        status = run_git(
-            "status", "--porcelain=v1", "--untracked-files=all", check=False
-        ).stdout.strip()
-        report.check(not status, "git status 干净", status)
-        return
-
-    status_lines = run_git(
-        "status", "--porcelain=v1", "--untracked-files=all", check=False
-    ).stdout.splitlines()
-    paths: list[str] = []
-    bad_status: list[str] = []
-    for line in status_lines:
-        if len(line) < 3:
-            continue
-        code = line[:2]
-        path = line[3:].strip()
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1]
-        paths.append(path)
-        if code not in {"??", "A "}:
-            bad_status.append(f"{code} {path}")
+        if path
+    ]
     report.check(
-        set(paths) == NEW_FILES and not bad_status,
-        "工作区只包含 3 个待提交新文件",
-        "; ".join(bad_status) or ", ".join(paths),
-    )
-
-    readme_diff = run_git(
-        "diff", "--name-only", STAGE1_SHA, "--", "README.md", check=False
-    ).stdout.strip()
-    report.check(not readme_diff, "上游 README.md 未被修改", readme_diff)
-
-    workflow_diff = run_git(
-        "diff",
-        "--name-only",
-        STAGE1_SHA,
-        "--",
-        ".github/workflows",
-        check=False,
-    ).stdout.splitlines()
-    report.check(
-        not workflow_diff,
+        set(workflow_diff) <= {WORKFLOW_POSIX},
         "上游既有 .github/workflows/*.yml 未被修改",
         ", ".join(workflow_diff),
     )
+
+    stage1_files = set(
+        run_git(
+            "diff", "--name-only", f"main..{STAGE1_SHA}", check=False
+        ).stdout.splitlines()
+    )
+    overlap = sorted(stage1_files & changed_files)
+    report.check(
+        not overlap,
+        f"阶段 1 的 {len(stage1_files)} 个文件未被修改",
+        ", ".join(overlap),
+    )
+
+    main_ancestor = run_git(
+        "merge-base", "--is-ancestor", "main", "HEAD", check=False
+    )
+    report.check(
+        main_ancestor.returncode == 0,
+        "main 仍是 HEAD 的祖先",
+        main_ancestor.stderr.strip(),
+    )
+
+    status = run_git(
+        "status", "--porcelain=v1", "--untracked-files=all", check=False
+    ).stdout.strip()
+    report.check(not status, "git status 干净", status)
 
 
 def main() -> int:

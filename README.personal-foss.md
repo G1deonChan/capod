@@ -50,7 +50,7 @@
 
 阶段 1 已完成：FOSS 默认 Pro 启用、无赞助门槛、无 Play Billing、无伪造购买记录、独立包名、应用名、GPLv3 非自由资源白名单隔离、AirPods Pro 3 完整保留、纯环境变量签名配置。
 
-阶段 2 只新增以下 3 个文件，不修改上游既有文件与阶段 1 文件：
+阶段 2 只涉及以下 3 个文件（首轮新增与后续 CI 修复均不得越界），不修改上游既有文件与阶段 1 文件：
 
 - `.github/workflows/personal-foss-sync-release.yml`
 - `README.personal-foss.md`
@@ -312,13 +312,16 @@ GitHub 的 `schedule` 触发器只在仓库默认分支上运行。要让每日�
    - 若无上游更新、已合入、未强制发布，且当前提交已有 `personal-v*` Tag，则打印跳过信息并正常结束。
 5. **fast-forward origin/main**：仅在 `upstream/main` 有新提交时执行 `git push origin upstream/main:main`。失败时输出 `CAPOD_SYNC_TOKEN` 提示与错误日志，立即停止。
 6. **合并上游**：`git merge --no-edit upstream/main`。冲突时收集日志、写 Step Summary、上传 Artifact、`git merge --abort`，立即失败。
-7. **单元测试**：`actions/setup-java@v4`（Temurin JDK 17）+ `gradle/actions/setup-gradle@v4`，运行：
+7. **Robolectric 依赖准备与单元测试**：`actions/setup-java@v5`（Temurin JDK 17）+ `gradle/actions/setup-gradle@v5`。
+   - 测试前探测 Google 的 Maven Central 镜像 `https://maven-central.storage-download.googleapis.com/maven2`；可达时写入 `~/.gradle/init.d/capod-personal-robolectric-mirror.gradle`，通过 `robolectric.dependency.repo.url` 让 Robolectric 优先从该镜像下载 `android-all` jar。探测失败只打印 `::warning::`，自动回退官方 Maven Central，不阻断构建。
+   - Robolectric 运行时 jar 缓存在 `~/.m2/repository/org/robolectric`：测试前按 `${{ runner.os }}-capod-robolectric-` 前缀恢复，测试后（包括失败）仅在检测到新增 jar 时保存。
+   - 运行：
 
-   ```bash
-   ./gradlew :app:testFossDebugUnitTest --stacktrace
-   ```
+     ```bash
+     ./gradlew :app:testFossDebugUnitTest --stacktrace
+     ```
 
-   日志 `tee` 到 `$RUNNER_TEMP/capod-ci-logs/unit-test.log`。失败时上传测试报告与日志 Artifact，写 Step Summary，并立即阻断后续构建、推送与发布。
+   - 日志 `tee` 到 `$RUNNER_TEMP/capod-ci-logs/unit-test.log`。失败时上传测试报告与日志 Artifact，写 Step Summary，并立即阻断后续构建、推送与发布。
 8. **签名 Secrets 校验**：发布模式必须 4 项齐全；非发布模式允许 4 项全空（构建 unsigned APK）。缺项或不完整立即失败。
 9. **解码 keystore**：Base64 解码到 `$RUNNER_TEMP/capod-personal.jks`，`chmod 600`，把绝对路径写入 `CAPOD_KEYSTORE_PATH`。
 10. **构建**：`./gradlew :app:assembleFossRelease --stacktrace`。
@@ -371,6 +374,10 @@ git push origin personal-foss
 ```bash
 ./gradlew :app:testFossDebugUnitTest --stacktrace
 ```
+
+### 6.4.1 兜底失败日志
+
+当 `sync_origin_main`、签名校验、`build`、`verify` 或 `release` 等非合并冲突、非单元测试步骤失败时，工作流会上传兜底 Artifact `capod-ci-failure-<run_id>`，包含 `$RUNNER_TEMP/capod-ci-logs/` 下的 `origin-main-sync-error.log`、`release-build.log` 等日志，保留 14 天。合并冲突与单元测试失败仍分别使用 `capod-merge-conflict-<run_id>` 与 `capod-unit-test-failure-<run_id>`。
 
 ### 6.5 Release Tag 与 Release Notes
 
@@ -569,13 +576,14 @@ python -B -X utf8 scripts/verify_personal_foss_ci.py
   - `.github/workflows/personal-foss-sync-release.yml`
   - `README.personal-foss.md`
   - `scripts/verify_personal_foss_ci.py`
-- 仅新增上述 3 个文件，1 个干净 commit 提交到 `personal-foss`。
+- 阶段 2 提交范围 `10911c12..HEAD` 仅新增/修改上述 3 个文件；首轮 CI 提交与云端实测修复提交均未越界。
+- 已补充 Robolectric Maven Central 镜像探测与回退、`~/.m2/repository/org/robolectric` 缓存，以及 `capod-ci-failure-<run_id>` 兜底失败日志 Artifact。
 - 未修改 `main`（仍为 `da103053cc0d239cfcb0ba1332f804d5446a498d`）。
 - 未修改上游 `README.md` 与上游既有 `.github/workflows/*.yml`。
 - 未修改阶段 1 的 Kotlin/Gradle/资源文件。
 - 未提交任何 keystore、密码或 Token。
 - 本阶段不执行 `git push`；工作流发布行为在配置 Secrets 与默认分支后生效。
-- 静态校验命令：`python -B -X utf8 scripts/verify_personal_foss_ci.py`，要求全部 PASS。
+- 校验脚本会验证 `10911c12..HEAD` 的全部提交仅涉及上述 3 个文件，并检查镜像、缓存与兜底日志步骤；静态校验命令：`python -B -X utf8 scripts/verify_personal_foss_ci.py`，要求全部 PASS。
 
 ## 10. 免责声明
 

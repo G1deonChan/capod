@@ -224,14 +224,57 @@ jobs:
 
       - name: Set up JDK 17
         if: success() && env.SKIP_RUN != 'true'
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Gradle
         if: success() && env.SKIP_RUN != 'true'
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Configure Robolectric & Maven Central mirror
+        id: robolectric_mirror
+        if: success() && env.SKIP_RUN != 'true'
+        run: |
+          set -euo pipefail
+          MIRROR_URL="https://maven-central.storage-download.googleapis.com/maven2"
+          PROBE_URL="${MIRROR_URL}/org/robolectric/android-all-instrumented/13-robolectric-9030017-i7/android-all-instrumented-13-robolectric-9030017-i7.pom"
+          if curl --fail --silent --show-error --location --max-time 30 --retry 2 --retry-delay 2 --output /dev/null "$PROBE_URL"; then
+            GRADLE_HOME="${GRADLE_USER_HOME:-$HOME/.gradle}"
+            mkdir -p "$GRADLE_HOME/init.d"
+            INIT_SCRIPT="$GRADLE_HOME/init.d/capod-personal-robolectric-mirror.gradle"
+            cat > "$INIT_SCRIPT" <<'GRADLE'
+          allprojects {
+              tasks.withType(Test).configureEach {
+                  if (!systemProperties.containsKey('robolectric.dependency.repo.url')) {
+                      systemProperty 'robolectric.dependency.repo.url', 'https://maven-central.storage-download.googleapis.com/maven2'
+                  }
+              }
+          }
+          GRADLE
+            echo "Robolectric Maven Central 镜像可达，已写入 Gradle init 脚本：$INIT_SCRIPT"
+          else
+            echo "::warning::Robolectric Maven Central 镜像不可达，将回退官方 Maven Central，不阻断构建。"
+          fi
+
+      - name: Restore Robolectric android-all jars
+        id: robolectric_cache_restore
+        if: success() && env.SKIP_RUN != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-capod-robolectric-${{ github.run_id }}-${{ github.run_attempt }}-app
+          restore-keys: |
+            ${{ runner.os }}-capod-robolectric-
+
+      - name: List restored Robolectric jars
+        id: robolectric_cache_list
+        if: success() && env.SKIP_RUN != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.m2/repository/org/robolectric"
+          find "$HOME/.m2/repository/org/robolectric" -name '*.jar' | sort > "$RUNNER_TEMP/robolectric-jars-restored.txt"
 
       - name: Run FOSS unit tests
         id: unit_tests
@@ -240,6 +283,26 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/capod-ci-logs"
           ./gradlew :app:testFossDebugUnitTest --stacktrace 2>&1 | tee "$RUNNER_TEMP/capod-ci-logs/unit-test.log"
+
+      - name: Check for new Robolectric jars
+        id: robolectric_new_jars
+        if: always() && env.SKIP_RUN != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.m2/repository/org/robolectric"
+          touch "$RUNNER_TEMP/robolectric-jars-restored.txt"
+          find "$HOME/.m2/repository/org/robolectric" -name '*.jar' | sort > "$RUNNER_TEMP/robolectric-jars-now.txt"
+          ADDED="$(comm -13 "$RUNNER_TEMP/robolectric-jars-restored.txt" "$RUNNER_TEMP/robolectric-jars-now.txt" | wc -l | tr -d '[:space:]')"
+          echo "本次运行新增 Robolectric jar：$ADDED"
+          echo "ROBOLECTRIC_JARS_ADDED=$ADDED" >> "$GITHUB_ENV"
+
+      - name: Save new Robolectric android-all jars
+        id: robolectric_cache_save
+        if: always() && env.SKIP_RUN != 'true' && env.ROBOLECTRIC_JARS_ADDED != '0'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-capod-robolectric-${{ github.run_id }}-${{ github.run_attempt }}-app
 
       - name: Upload unit test failure reports
         if: failure() && steps.unit_tests.outcome == 'failure'
@@ -523,6 +586,16 @@ jobs:
             --title "CAPod Personal ${VERSION_NAME}" \
             --notes-file "$NOTES" \
             --target "$(git rev-parse HEAD)"
+
+      - name: Upload fallback CI failure logs
+        if: failure() && steps.merge_upstream.outcome != 'failure' && steps.unit_tests.outcome != 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: capod-ci-failure-${{ github.run_id }}
+          path: ${{ runner.temp }}/capod-ci-logs/
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
 
       - name: Remove decoded keystore
         if: always()
