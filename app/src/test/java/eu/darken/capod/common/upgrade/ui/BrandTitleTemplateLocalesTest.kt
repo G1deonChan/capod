@@ -7,6 +7,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.graphics.Color
 import androidx.test.core.app.ApplicationProvider
+import eu.darken.capod.BuildConfig
 import eu.darken.capod.R
 import io.kotest.matchers.collections.shouldHaveAtLeastSize
 import io.kotest.matchers.shouldBe
@@ -24,9 +25,7 @@ import java.util.Locale
  * `%1$d` throws inside `getString` *before* the splice fallback can run, so no amount of defensive
  * splicing protects against it. This is the only place that failure mode is caught.
  *
- * Shared rather than gplay-only because the template now lives in `main`: both flavours resolve the
- * same per-language arrangement, so FOSS composes reordered titles too (Estonian puts the qualifier
- * first, giving "FOSS CAPod"). Each variant runs this against its own qualifier resource.
+ * The Play build ships the translated templates. Personal FOSS ships the English fallback.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], application = TestApplication::class)
@@ -63,8 +62,14 @@ class BrandTitleTemplateLocalesTest {
     // Guards the sweep itself: if locale enumeration ever silently returned one entry, every
     // assertion below would still pass while testing nothing.
     @Test
-    fun `the locale sweep actually covers the shipped translations`() {
-        locales shouldHaveAtLeastSize 60
+    fun `the locale sweep covers the resources shipped by this variant`() {
+        if (BuildConfig.FLAVOR == "foss") {
+            val english = localized("en").getString(R.string.app_name_upgraded_template)
+            localized("et").getString(R.string.app_name_upgraded_template) shouldBe english
+            localized("ar").getString(R.string.app_name_upgraded_template) shouldBe english
+        } else {
+            locales shouldHaveAtLeastSize 60
+        }
     }
 
     // Asserted against the FORMATTER'S OUTPUT rather than against the template text, because the

@@ -7,11 +7,14 @@ plugins {
 android {
     namespace = "${projectConfig.packageName}.e2e"
     compileSdk = projectConfig.compileSdk
+    buildFeatures { buildConfig = true }
 
     defaultConfig {
         minSdk = projectConfig.minSdk
         targetSdk = projectConfig.targetSdk
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        manifestPlaceholders["capodTargetPackage"] = projectConfig.packageName
+        buildConfigField("String", "TARGET_APP_ID", "\"${projectConfig.packageName}\"")
     }
 
     targetProjectPath = ":app"
@@ -22,6 +25,8 @@ android {
     productFlavors {
         create("foss") {
             dimension = "version"
+            manifestPlaceholders["capodTargetPackage"] = PERSONAL_FOSS_APP_ID
+            buildConfigField("String", "TARGET_APP_ID", "\"$PERSONAL_FOSS_APP_ID\"")
             // Its phases need an APK swap in between, so tools/upgrade-test.sh runs them outside Gradle.
             testInstrumentationRunnerArguments["notClass"] = "eu.darken.capod.e2e.UpgradeTest"
         }

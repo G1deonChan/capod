@@ -29,6 +29,8 @@ class UpgradeViewModel @Inject constructor(
     private val upgradeRepo: UpgradeRepoFoss,
 ) : ViewModel4(dispatcherProvider = dispatcherProvider) {
 
+    val isPersonalBuild: Boolean get() = upgradeRepo.isPersonalBuild
+
     // Route is bound from the Host via bindRoute(); SavedStateHandle.toRoute<>() crashes under Nav3.
     private val routeFlow = MutableStateFlow<Nav.Main.Upgrade?>(null)
 
@@ -103,6 +105,7 @@ class UpgradeViewModel @Inject constructor(
     }
 
     fun onShowUpgradeOptions() {
+        if (isPersonalBuild) return
         log(TAG) { "onShowUpgradeOptions()" }
         // Handle-backed: surviving process recreation keeps the user on the pitch they asked for.
         handle[KEY_SHOW_UPGRADE_OPTIONS] = true
@@ -110,6 +113,7 @@ class UpgradeViewModel @Inject constructor(
 
     /** Armed variant: the pitch's sponsor button, which starts the return-after-5s unlock heuristic. */
     fun goGithubSponsors() {
+        if (isPersonalBuild) return
         log(TAG) { "goGithubSponsors()" }
         if (hasPendingSponsorLaunch()) {
             log(TAG) { "A sponsor launch is already awaiting its return" }
@@ -129,6 +133,7 @@ class UpgradeViewModel @Inject constructor(
      * must not re-arm the unlock heuristic — there is nothing left to unlock.
      */
     fun openSponsors() {
+        if (isPersonalBuild) return
         log(TAG) { "openSponsors()" }
         upgradeRepo.openGithubSponsorsPage()
     }
@@ -143,6 +148,7 @@ class UpgradeViewModel @Inject constructor(
     fun hasPendingSponsorLaunch(): Boolean = handle.contains(KEY_SPONSOR_PRESSED_AT)
 
     fun checkSponsorReturn() = launch {
+        if (isPersonalBuild) return@launch
         val pressedAt = handle.remove<Long>(KEY_SPONSOR_PRESSED_AT) ?: return@launch
 
         try {

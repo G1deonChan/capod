@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import dagger.hilt.android.AndroidEntryPoint
+import eu.darken.capod.common.BuildConfigWrap
 import eu.darken.capod.common.coroutine.AppScope
 import eu.darken.capod.common.debug.logging.Logging.Priority.VERBOSE
 import eu.darken.capod.common.debug.logging.Logging.Priority.WARN
@@ -59,6 +60,6 @@ class BleScanResultReceiver : BroadcastReceiver() {
 
     companion object {
         private val TAG = logTag("Bluetooth", "BleScanner", "Forwarder", "Receiver")
-        const val ACTION = "eu.darken.capod.bluetooth.DELIVER_SCAN_RESULTS"
+        val ACTION = "${BuildConfigWrap.APPLICATION_ID}.bluetooth.DELIVER_SCAN_RESULTS"
     }
 }

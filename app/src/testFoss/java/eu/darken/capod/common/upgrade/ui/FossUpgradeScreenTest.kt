@@ -176,16 +176,11 @@ class FossUpgradeScreenTest : BaseComposeRobolectricTest() {
         }
     }
 
-    // Regression guard for retiring settings_upgrade_status_label: the Settings row and the PITCH
-    // title both read settingsUpgradeStatusTitle() now, so this proves the two ACTUAL screens render
-    // identical text, not just that they call the same function. The PITCH-side half of the
-    // invariant is covered above ("renders redesigned foss content without duplicated app bar
-    // title" asserts the PITCH title equals upgrade_foss_sponsor_label exactly once).
     @Test
-    fun `the settings row shows the same text as the pitch screen title`() {
+    fun `the settings row names the personal build status`() {
         composeRule.setUpgradeContent {
             SettingsScreen(
-                state = SettingsViewModel.State(isPro = false, sponsorUrl = null),
+                state = SettingsViewModel.State(isPro = true, sponsorUrl = null),
                 onNavigateUp = {},
                 onGeneralSettings = {},
                 onDeviceManager = {},
@@ -200,7 +195,7 @@ class FossUpgradeScreenTest : BaseComposeRobolectricTest() {
             )
         }
 
-        composeRule.onAllNodesWithText(context.getString(R.string.upgrade_foss_sponsor_label)).assertCountEquals(1)
+        composeRule.onAllNodesWithText(context.getString(R.string.personal_foss_status_title)).assertCountEquals(1)
     }
 }
 

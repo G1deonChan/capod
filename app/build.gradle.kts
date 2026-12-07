@@ -10,6 +10,7 @@ plugins {
 }
 apply(plugin = "dagger.hilt.android.plugin")
 
+val personalSigning = providers.personalFossSigning()
 android {
     compileSdk = projectConfig.compileSdk
 
@@ -37,8 +38,8 @@ android {
 
     signingConfigs {
         val basePath = File(System.getProperty("user.home"), ".config/projects/${projectConfig.packageName}")
-        create("releaseFoss") {
-            setupCredentials(File(basePath, "signing-foss.properties"))
+        personalSigning?.let { credentials ->
+            create("releasePersonalFoss") { credentials.applyTo(this) }
         }
         create("releaseGplay") {
             setupCredentials(File(basePath, "signing-gplay-upload.properties"))
@@ -49,7 +50,9 @@ android {
     productFlavors {
         create("foss") {
             dimension = "version"
-            signingConfig = signingConfigs["releaseFoss"]
+            applicationId = PERSONAL_FOSS_APP_ID
+            buildConfigField("String", "PACKAGENAME", "\"$PERSONAL_FOSS_APP_ID\"")
+            signingConfig = signingConfigs.findByName("releasePersonalFoss")
             // The info block is encrypted and can only be read by google
             dependenciesInfo {
                 includeInApk = false
@@ -63,6 +66,12 @@ android {
             proguardFiles("proguard-rules-gplay.pro")
         }
     }
+
+    // AGP reads the default locale from the main resource source set.
+    // Each flavor supplies its own resource inputs alongside that metadata.
+    sourceSets.named("main") { res.setSrcDirs(listOf("src/main/localeResources")) }
+    sourceSets.named("foss") { res.setSrcDirs(listOf("src/personalFoss/res")) }
+    sourceSets.named("gplay") { res.srcDir("src/main/res") }
 
     buildTypes {
         val customProguardRules = fileTree(File(projectDir, "proguard")) {
@@ -138,6 +147,16 @@ android {
 }
 
 androidComponents {
+    onVariants(selector().withFlavor("version" to "foss")) { variant ->
+        variant.androidResources.localeFilters.add("en")
+        val variantName = variant.name.replaceFirstChar { it.uppercase() }
+        val personalResources = tasks.register<PersonalFossResources>("generate${variantName}PersonalResources") {
+            upstreamResources.set(layout.projectDirectory.dir("src/main/res"))
+            personalStrings.set(layout.projectDirectory.file("src/personalFoss/res/values/personal_strings.xml"))
+        }
+        variant.sources.res?.addGeneratedSourceDirectory(personalResources, PersonalFossResources::outputDirectory)
+    }
+
     onVariants { variant ->
         val buildType = variant.buildType ?: return@onVariants
         if (buildType != "release" && buildType != "beta") return@onVariants
@@ -148,7 +167,7 @@ androidComponents {
 
         val apkFolder = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.APK)
         val loader = variant.artifacts.getBuiltArtifactsLoader()
-        val packageName = projectConfig.packageName
+        val packageName = variant.applicationId
 
         val renameTask = tasks.register("rename${variant.name.replaceFirstChar { it.uppercase() }}Apk") {
             inputs.files(apkFolder)
@@ -159,7 +178,7 @@ androidComponents {
 
                 builtArtifacts.elements.forEach { element ->
                     val apkFile = File(element.outputFile)
-                    val outputFileName = "$packageName-v${element.versionName}-${element.versionCode}-$formattedVariantName.apk"
+                    val outputFileName = "${packageName.get()}-v${element.versionName}-${element.versionCode}-$formattedVariantName.apk"
                     if (apkFile.exists() && apkFile.name != outputFileName) {
                         apkFile.copyTo(File(apkFile.parentFile, outputFileName), overwrite = true)
                     }

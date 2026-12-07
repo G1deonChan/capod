@@ -7,7 +7,7 @@
             android:exported="true"
             android:label="L2CAP PoC">
             <intent-filter>
-                <action android:name="eu.darken.capod.L2CAP_POC" />
+                <action android:name="${applicationId}.L2CAP_POC" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
@@ -16,10 +16,10 @@
             android:name="eu.darken.capod.debug.popup.DebugPopUpReceiver"
             android:exported="true">
             <intent-filter>
-                <action android:name="eu.darken.capod.DEBUG_POPUP_SHOW" />
-                <action android:name="eu.darken.capod.DEBUG_POPUP_HIDE" />
-                <action android:name="eu.darken.capod.DEBUG_POPUP_RESHOW" />
-                <action android:name="eu.darken.capod.DEBUG_POPUP_FLASH" />
+                <action android:name="${applicationId}.DEBUG_POPUP_SHOW" />
+                <action android:name="${applicationId}.DEBUG_POPUP_HIDE" />
+                <action android:name="${applicationId}.DEBUG_POPUP_RESHOW" />
+                <action android:name="${applicationId}.DEBUG_POPUP_FLASH" />
             </intent-filter>
         </receiver>
     </application>

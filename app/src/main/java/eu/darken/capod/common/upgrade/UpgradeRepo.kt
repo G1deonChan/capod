@@ -7,6 +7,7 @@ interface UpgradeRepo {
     val storeSite: String
     val upgradeSite: String
     val betaSite: String
+    val sponsorSite: String? get() = null
 
     val upgradeInfo: Flow<Info>
 

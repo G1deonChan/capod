@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import dagger.hilt.android.AndroidEntryPoint
+import eu.darken.capod.common.BuildConfigWrap
 import eu.darken.capod.common.compose.preview.MockPodDataProvider
 import eu.darken.capod.common.debug.logging.Logging.Priority.WARN
 import eu.darken.capod.common.debug.logging.log
@@ -39,10 +40,10 @@ class DebugPopUpReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        const val ACTION_SHOW = "eu.darken.capod.DEBUG_POPUP_SHOW"
-        const val ACTION_HIDE = "eu.darken.capod.DEBUG_POPUP_HIDE"
-        const val ACTION_RESHOW = "eu.darken.capod.DEBUG_POPUP_RESHOW"
-        const val ACTION_FLASH = "eu.darken.capod.DEBUG_POPUP_FLASH"
+        val ACTION_SHOW = "${BuildConfigWrap.APPLICATION_ID}.DEBUG_POPUP_SHOW"
+        val ACTION_HIDE = "${BuildConfigWrap.APPLICATION_ID}.DEBUG_POPUP_HIDE"
+        val ACTION_RESHOW = "${BuildConfigWrap.APPLICATION_ID}.DEBUG_POPUP_RESHOW"
+        val ACTION_FLASH = "${BuildConfigWrap.APPLICATION_ID}.DEBUG_POPUP_FLASH"
         private val TAG = logTag("Debug", "PopUp", "Receiver")
     }
 }

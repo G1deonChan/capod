@@ -15,24 +15,36 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
 import java.time.Instant
 import java.util.UUID
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 
 @Singleton
 class UpgradeRepoFoss @Inject constructor(
     @AppScope private val appScope: CoroutineScope,
-    private val fossCache: FossCache,
-    private val webpageTool: WebpageTool,
+    private val fossCache: Provider<FossCache>,
+    private val webpageTool: Provider<WebpageTool>,
+    entitlement: FossEntitlement,
 ) : UpgradeRepo {
+
+    internal constructor(
+        appScope: CoroutineScope,
+        fossCache: FossCache,
+        webpageTool: WebpageTool,
+    ) : this(appScope, Provider { fossCache }, Provider { webpageTool }, FossEntitlement.UPSTREAM_SPONSOR_FLOW)
 
     override val storeSite: String = STORE_SITE
     override val upgradeSite: String = UPGRADE_SITE
     override val betaSite: String = BETA_SITE
+
+    val isPersonalBuild = entitlement == FossEntitlement.PERSONAL_BUILD
+    override val sponsorSite: String? get() = upgradeSite.takeUnless { isPersonalBuild }
 
     private val refreshTrigger = MutableStateFlow(UUID.randomUUID())
 
@@ -42,9 +54,15 @@ class UpgradeRepoFoss @Inject constructor(
     // would then read a stale (null) value and revoke an entitlement we already saw.
     private var lastKnownInfo: Info? = null
 
-    override val upgradeInfo: Flow<UpgradeRepo.Info> = refreshTrigger
+    override val upgradeInfo: Flow<UpgradeRepo.Info> = if (isPersonalBuild) {
+        flowOf(Info(isPro = true))
+    } else {
+        sponsorUpgradeInfo()
+    }
+
+    private fun sponsorUpgradeInfo(): Flow<UpgradeRepo.Info> = refreshTrigger
         .flatMapLatest {
-            fossCache.upgrade.flow
+            fossCache.get().upgrade.flow
                 .map { data ->
                     if (data == null) {
                         Info()
@@ -81,8 +99,9 @@ class UpgradeRepoFoss @Inject constructor(
     // Synchronous so the caller learns whether the page actually opened: the FOSS unlock heuristic
     // only arms on a successful launch, and a fire-and-forget coroutine can't report that back.
     fun openGithubSponsorsPage(): Boolean {
+        if (isPersonalBuild) return false
         log(TAG) { "openGithubSponsorsPage()" }
-        return webpageTool.open(upgradeSite)
+        return webpageTool.get().open(upgradeSite)
     }
 
     // Writes capod's RETAINED persistence schema: existing supporter records are serialized with
@@ -104,8 +123,9 @@ class UpgradeRepoFoss @Inject constructor(
      * @return true if a new record was created, false if an existing record was kept.
      */
     internal suspend fun persistUpgrade(): Boolean {
+        if (isPersonalBuild) return false
         log(TAG) { "persistUpgrade()" }
-        val updated = fossCache.upgrade.update { existing ->
+        val updated = fossCache.get().upgrade.update { existing ->
             existing ?: FossUpgrade(
                 upgradedAt = Instant.now(),
                 reason = FossUpgrade.Reason.DONATED,
@@ -125,6 +145,7 @@ class UpgradeRepoFoss @Inject constructor(
     }
 
     override suspend fun refresh() {
+        if (isPersonalBuild) return
         log(TAG) { "refresh()" }
         refreshTrigger.value = UUID.randomUUID()
     }

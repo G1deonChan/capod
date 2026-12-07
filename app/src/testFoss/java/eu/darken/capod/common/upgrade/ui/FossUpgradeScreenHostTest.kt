@@ -2,6 +2,8 @@ package eu.darken.capod.common.upgrade.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.SavedStateHandle
 import eu.darken.capod.common.compose.PreviewWrapper
@@ -10,6 +12,7 @@ import io.kotest.matchers.shouldBe
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
@@ -51,6 +54,22 @@ class FossUpgradeScreenHostTest : BaseTest() {
         dispatcherProvider = TestDispatcherProvider(),
         upgradeRepo = repo,
     )
+
+    @Test
+    fun personalStatusDoesNotOfferOrLaunchSponsorship() {
+        val repo = mockRepo()
+        every { repo.isPersonalBuild } returns true
+        val vm = buildVm(repo)
+        composeRule.setContent {
+            PreviewWrapper { UpgradeScreenHost(vm = vm) }
+        }
+        composeRule.onNodeWithText("Personal FOSS build").assertExists()
+        composeRule.onNodeWithTag(UpgradeScreenTags.FOSS_SPONSOR).assertDoesNotExist()
+        vm.goGithubSponsors()
+        vm.openSponsors()
+        vm.hasPendingSponsorLaunch() shouldBe false
+        verify(exactly = 0) { repo.openGithubSponsorsPage() }
+    }
 
     @Test
     fun `a stop-resume round-trip after a sponsor launch runs the return check`() {

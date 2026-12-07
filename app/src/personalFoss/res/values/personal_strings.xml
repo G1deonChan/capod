@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<resources>
+    <color name="personal_launcher_ground">#FF142839</color>
+    <string name="app_name">CAPod Personal</string>
+    <string name="onboarding_body4">All advanced features are enabled in this personal build.</string>
+    <string name="support_contact_welcome">This app is a personal build of CAPod by d4rken. Please check whether a problem also occurs in the upstream app before contacting its developer.</string>
+    <string name="personal_foss_status_title">Personal FOSS build</string>
+    <string name="upgrade_foss_preamble">This build is distributed as free software.</string>
+    <string name="upgrade_foss_sponsor_action">Visit project sponsors</string>
+    <string name="upgrade_foss_sponsor_subtitle">Sponsorship is optional.</string>
+    <string name="upgrade_foss_sponsor_returned_early">You returned before the session was complete.</string>
+    <string name="upgrade_badge_label" translatable="false">FOSS</string>
+    <string name="upgrade_foss_supporter_since">Supporter since %s</string>
+    <string name="upgrade_foss_supporter_thanks">Thank you for supporting development.</string>
+    <string name="upgrade_foss_sponsor_again_action">Open the sponsors page</string>
+    <string name="upgrade_foss_sponsor_label">Support the upstream project</string>
+    <string name="settings_upgrade_status_description">This personal build enables all advanced features locally.</string>
+    <string name="upgrade_screen_why_title">Extra features</string>
+    <string name="upgrade_screen_how_title">Support development</string>
+    <string name="upgrade_screen_how_body">The upstream author accepts optional support on GitHub.</string>
+    <string name="upgrade_screen_status_free_title">Standard build</string>
+    <string name="upgrade_screen_status_free_body">This build has no supporter entitlement.</string>
+    <string name="upgrade_screen_status_free_action">View support options</string>
+    <string name="upgrade_screen_status_upgraded_title">Supporter status active</string>
+    <string name="upgrade_screen_recurring_title">Optional support</string>
+    <string name="upgrade_screen_recurring_body">You can support the upstream author via GitHub.</string>
+</resources>
