@@ -50,7 +50,7 @@
 
 阶段 1 已完成：FOSS 默认 Pro 启用、无赞助门槛、无 Play Billing、无伪造购买记录、独立包名、应用名、GPLv3 非自由资源白名单隔离、AirPods Pro 3 完整保留、纯环境变量签名配置。
 
-阶段 2 只涉及以下 3 个文件（首轮新增与后续 CI 修复均不得越界），不修改上游既有文件与阶段 1 文件：
+阶段 2 的首次 CI 交付涉及以下 3 个文件。之后的个人功能与资源改动仍须通过本分支的合规校验。
 
 - `.github/workflows/personal-foss-sync-release.yml`
 - `README.personal-foss.md`
@@ -95,16 +95,20 @@ CAPod 上游代码以 GNU General Public License v3.0（GPL-3.0）发布，完�
 - 任何再分发都必须保留 GPLv3 许可证、版权声明，并提供对应源码。
 - 本构建不提供任何担保，详见 GPL-3.0 的免责条款。
 
-### 3.2 非 GPL 资源隔离
+### 3.2 上游非 GPL 排除项审查与本分支补齐对照表
 
-阶段 1 已将个人资源与上游资源隔离：
+个人版内置英语与原创 GPL-3.0 简体中文界面。简体中文逐项译自上游的默认英文 `app/src/main/res/values/strings.xml` 和个人英文 `app/src/personalFoss/res/values/personal_strings.xml`，未复用上游非 GPL Crowdin 翻译。Android 13 及以上可通过系统的应用语言设置切换中英文；两种语言的桌面应用名均为 CAPod Personal。
 
-- 个人 flavor 资源位于 `app/src/personalFoss/res`，只包含个人构建需要的字符串、图标、颜色与 drawable alias。
-- 功能布局、`xml/`、`values/*.xml` 以及必要的上游 drawable 由 `PersonalFossResources` 任务在构建时从上游 GPLv3 源复制，不把上游资源复制进个人目录。
-- 个人字符串通过 `app/src/personalFoss/res/values/personal_strings.xml` 覆盖；生成任务会移除上游同名 `string`，避免重复定义。
-- 非 GPL 第三方组件的许可文本放在 `app/src/foss/resources/META-INF/capod-personal/`，随 APK 打包到 `META-INF/capod-personal/`。
+| 上游 `README.md:69–78` 排除项 | 仓库位置 | 对 APK 运行的影响 | 个人 FOSS 处理 |
+| --- | --- | --- | --- |
+| 图标、标志、设备图、启动图和营销素材 | `app/src/main/res/drawable*`、`mipmap*`、`.assets/` | 桌面、启动、设备、通知和控制界面需要对应资源 ID | 个人版以 GPL-3.0-only 原创矢量填充运行所需资源，保留既有 ID。桌面图标由午夜青蓝渐变、陶瓷短柄耳机和声波构成，并提供 Material You 单色层。启动页采用同一视觉主题，设备图分出硅胶入耳式、半入耳式、左右耳、充电盒和头戴式。ANC、电池和菜单图标支持主题着色。营销素材留在上游目录。 |
+| 动画和视频 | 以 Git 路径盘点 `app/src/*/res/{anim*,raw*}/`、`app/src/*/assets/` 及仓库常见视频扩展名，未发现受此项影响的运行时文件 | 应用内转场、设置和弹窗动效由 Compose 源代码实现 | 保留源码动效，启动图使用原创静态矢量。 |
+| 翻译 | 上游各 flavor 的 `res/values-*` 本地化目录，以及 Crowdin 配置 | 影响应用的本地化文字与语言选择 | 简体中文只放在个人 flavor 的 `values-zh-rCN/strings.xml`。个人 APK 提供默认英文和简体中文。 |
+| 文档 | `docs/`、`tooling/docs/` 和上游仓库说明 | APK 可打开上游帮助链接；文档文件本身无需入包 | 保留作者的上游链接。此文件为个人分支新增的中文维护说明。 |
+| Google Play 截图 | `fastlane/metadata/android/*/images/` 以及上游文档图片 | 面向商店或文档展示 | 排除在个人 APK 和发布素材之外。个人版图标预览从本分支 XML 在临时目录渲染。 |
+| Google Play 文案与描述 | `fastlane/metadata/android/*/{title,short_description,full_description}.txt` | 面向商店，无运行时依赖 | 个人版 GitHub 发布使用独立说明，商店文案留在上游目录。 |
 
-个人 flavor 中的字符串、图标与颜色等资源同样按 GPL-3.0 分发，除非对应文件内另有说明。该隔离方式的目的是：保持上游 GPLv3 代码与资源的许可证边界清晰，不让个人构建的资源反向污染上游；同时确保再分发时第三方许可可追溯。
+`PersonalFossResources` 只复制白名单内的功能布局、XML 和默认值。白名单还包含六个功能性主题文件，分别来自 `values-night/`、`values-night-v31/`、`values-v31/` 和 `values-v37/`，用于深色 Material 3 主题、Android 12+ 通知动态配色及版本相关的通知尺寸。生成任务移除已被个人英文资源覆盖的同名字符串。第三方许可随 APK 放在 `META-INF/capod-personal/`。
 
 ### 3.3 第三方许可
 
@@ -490,7 +494,7 @@ rm -rf app/build/outputs/apk/foss/release
 python -B -X utf8 scripts/verify_personal_foss_ci.py
 ```
 
-脚本会检查工作流结构、签名变量、Application ID、应用名、Gradle 任务、APK 模式、README 章节、密钥残留、`main` 基线、上游 README/工作流与阶段 1 文件是否被修改。全部通过时输出 `ALL CHECKS PASSED`。
+脚本检查工作流与构建和签名契约、密钥残留、干净的工作区、`main` 基线、上游 README、LICENSE 与原有工作流。它也检查原创简体中文的 SPDX 文件头、翻译覆盖和格式化参数。全部通过时输出 `ALL CHECKS PASSED`。
 
 ## 8. 本地编译参考
 

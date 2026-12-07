@@ -30,6 +30,9 @@ android {
         buildConfigField("String", "VERSION_NAME", "\"${projectConfig.version.name}\"")
     }
 
+    // Lint needs the generated English resources when checking the FOSS translations.
+    lint { checkGeneratedSources = true }
+
     // Enable automatic per-app language preferences generation
     androidResources {
         @Suppress("UnstableApiUsage")
@@ -148,7 +151,7 @@ android {
 
 androidComponents {
     onVariants(selector().withFlavor("version" to "foss")) { variant ->
-        variant.androidResources.localeFilters.add("en")
+        variant.androidResources.localeFilters.addAll("en", "zh-rCN")
         val variantName = variant.name.replaceFirstChar { it.uppercase() }
         val personalResources = tasks.register<PersonalFossResources>("generate${variantName}PersonalResources") {
             upstreamResources.set(layout.projectDirectory.dir("src/main/res"))

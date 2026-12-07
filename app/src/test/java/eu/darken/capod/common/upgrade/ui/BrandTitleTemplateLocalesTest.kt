@@ -25,7 +25,7 @@ import java.util.Locale
  * `%1$d` throws inside `getString` *before* the splice fallback can run, so no amount of defensive
  * splicing protects against it. This is the only place that failure mode is caught.
  *
- * The Play build ships the translated templates. Personal FOSS ships the English fallback.
+ * The Play build ships the upstream templates. Personal FOSS ships English and Simplified Chinese.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], application = TestApplication::class)
@@ -64,6 +64,7 @@ class BrandTitleTemplateLocalesTest {
     @Test
     fun `the locale sweep covers the resources shipped by this variant`() {
         if (BuildConfig.FLAVOR == "foss") {
+            locales.map { Locale.forLanguageTag(it.replace('_', '-')).language }.toSet().contains("zh") shouldBe true
             val english = localized("en").getString(R.string.app_name_upgraded_template)
             localized("et").getString(R.string.app_name_upgraded_template) shouldBe english
             localized("ar").getString(R.string.app_name_upgraded_template) shouldBe english

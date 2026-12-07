@@ -3,6 +3,5 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24">
-    <path android:strokeColor="#FF263B4C" android:strokeWidth="1.8"
-        android:strokeLineJoin="round" android:strokeLineCap="round" android:pathData="M4,14 L4,12 Q4,4 12,4 Q20,4 20,12 L20,14 M4,13 L8,13 L8,19 L4,19 Z M16,13 L20,13 L20,19 L16,19 Z"/>
+    <path android:pathData="M4.8,12 V11 A7.2,7.2 0 0 1 19.2,11 V12 M4.8,12 H7.2 Q8.4,12 8.4,13.2 V17 Q8.4,18.2 7.2,18.2 H5.4 Q4,18.2 4,16.8 V13.4 Q4,12 4.8,12 Z M19.2,12 H16.8 Q15.6,12 15.6,13.2 V17 Q15.6,18.2 16.8,18.2 H18.6 Q20,18.2 20,16.8 V13.4 Q20,12 19.2,12 Z" android:strokeColor="#FF668BA1" android:strokeWidth="1.65" android:strokeLineCap="round" android:strokeLineJoin="round" />
 </vector>

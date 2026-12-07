@@ -4,9 +4,11 @@ import com.android.build.api.dsl.SigningConfig
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.file.FileTree
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ProviderFactory
-import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
@@ -51,9 +53,28 @@ class PersonalFossSigning(
 }
 
 abstract class PersonalFossResources : DefaultTask() {
-    @get:InputDirectory
-    @get:PathSensitive(PathSensitivity.RELATIVE)
+    @get:Internal
     abstract val upstreamResources: DirectoryProperty
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    val functionalResources: FileTree
+        get() = upstreamResources.asFileTree.matching {
+            include(
+                "layout/*.xml",
+                "xml/*.xml",
+                "values/*.xml",
+                "values-night/colors.xml",
+                "values-night/themes.xml",
+                "values-night-v31/colors.xml",
+                "values-v31/colors.xml",
+                "values-v31/dimens.xml",
+                "values-v37/dimens.xml",
+                "drawable/notification_battery_progress.xml",
+                "drawable/splash_screen.xml",
+                "drawable/widget_container_bg.xml",
+            )
+        }
 
     @get:InputFile
     @get:PathSensitive(PathSensitivity.RELATIVE)
@@ -68,16 +89,7 @@ abstract class PersonalFossResources : DefaultTask() {
     @TaskAction
     fun copyFunctionalResources() {
         fileOperations.sync {
-            from(upstreamResources) {
-                include(
-                    "layout/*.xml",
-                    "xml/*.xml",
-                    "values/*.xml",
-                    "drawable/notification_battery_progress.xml",
-                    "drawable/splash_screen.xml",
-                    "drawable/widget_container_bg.xml",
-                )
-            }
+            from(functionalResources)
             into(outputDirectory)
         }
 

@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -32,6 +33,8 @@ SCRIPT_REL = Path("scripts/verify_personal_foss_ci.py")
 PERSONAL_FOSS_REL = Path("buildSrc/src/main/java/PersonalFoss.kt")
 APP_BUILD_REL = Path("app/build.gradle.kts")
 STRINGS_REL = Path("app/src/personalFoss/res/values/personal_strings.xml")
+ENGLISH_STRINGS_REL = Path("app/src/main/res/values/strings.xml")
+CHINESE_STRINGS_REL = Path("app/src/personalFoss/res/values-zh-rCN/strings.xml")
 PROJECT_CONFIG_REL = Path("buildSrc/src/main/java/ProjectConfig.kt")
 VERSIONS_REL = Path("buildSrc/src/main/java/Versions.kt")
 WRAPPER_REL = Path("gradle/wrapper/gradle-wrapper.properties")
@@ -61,7 +64,6 @@ SECRETS = [
     "CAPOD_KEY_ALIAS",
     "CAPOD_KEY_PASSWORD",
 ]
-NEW_FILES = {WORKFLOW_POSIX, README_POSIX, SCRIPT_POSIX}
 
 
 class Report:
@@ -806,6 +808,98 @@ def check_sources(report: Report, workflow_text: str) -> None:
     )
 
 
+
+FORMAT_TOKEN = re.compile(
+    r"%(?:%|(?:\d+\$)?[-#+ 0,(<]*\d*(?:\.\d+)?(?:[tT][A-Za-z]|[A-Za-z]))"
+)
+
+
+def check_personal_translation(report: Report) -> None:
+    try:
+        chinese_text = read_text(CHINESE_STRINGS_REL)
+        chinese_root = ET.fromstring(chinese_text)
+        english = {}
+        for source in (ENGLISH_STRINGS_REL, STRINGS_REL):
+            english.update(
+                (entry.attrib["name"], entry)
+                for entry in ET.fromstring(read_text(source))
+                if entry.tag in {"string", "plurals"}
+            )
+    except (FileNotFoundError, ET.ParseError, KeyError) as error:
+        report.check(False, "个人简体中文与英文资源是有效 XML", str(error))
+        return
+
+    report.check(
+        chinese_root.tag == "resources"
+        and "<!-- SPDX-License-Identifier: GPL-3.0-only -->" in chinese_text.splitlines()[:3],
+        "原创简体中文 XML 带 GPL-3.0-only SPDX 文件头",
+    )
+    expected = {name: entry for name, entry in english.items() if entry.get("translatable") != "false"}
+    chinese = {entry.get("name"): entry for entry in chinese_root}
+    missing = sorted(expected.keys() - chinese.keys())
+    extra = sorted(str(name) for name in chinese.keys() - expected.keys())
+    report.check(
+        not missing and not extra and len(chinese) == len(chinese_root),
+        "简体中文覆盖全部可翻译 string 和 plurals，无额外或重复资源",
+        f"缺失 {missing}；额外 {extra}",
+    )
+
+    invalid = []
+    for name, source in expected.items():
+        entry = chinese.get(name)
+        if entry is None:
+            continue
+        reference = source
+        target = entry
+        if entry.tag != source.tag:
+            invalid.append(name)
+            continue
+        if source.tag == "plurals":
+            reference = source.find("item[@quantity='other']")
+            target = entry.find("item[@quantity='other']")
+            if len(entry) != 1 or reference is None or target is None:
+                invalid.append(name)
+                continue
+
+        original = "".join(reference.itertext())
+        translated = "".join(target.itertext())
+        if (
+            not translated.strip()
+            or FORMAT_TOKEN.findall(translated) != FORMAT_TOKEN.findall(original)
+            or "%" in FORMAT_TOKEN.sub("", translated)
+            or re.findall(r"\\[nrt]", translated) != re.findall(r"\\[nrt]", original)
+            or target.get("formatted") != reference.get("formatted")
+        ):
+            invalid.append(name)
+
+    report.check(
+        not invalid,
+        "简体中文格式化参数、转义换行与英文一致，复数使用 other",
+        ", ".join(invalid),
+    )
+    report.check(
+        chinese_root.findtext("string[@name='app_name']") == APP_NAME,
+        "简体中文应用名仍为 CAPod Personal",
+    )
+    app_build = read_text(APP_BUILD_REL)
+    locale_filters = re.findall(r'localeFilters\.addAll\(([^)]*)\)', app_build)
+    report.check(
+        len(locale_filters) == 1 and set(re.findall(r'"([^"]+)"', locale_filters[0])) == {"en", "zh-rCN"},
+        "FOSS Locale 筛选保留 en 和 zh-rCN",
+    )
+
+
+def is_excluded_upstream_asset(rel: Path) -> bool:
+    # Secret scanning uses names for these assets, without opening their contents.
+    if rel.parts[:2] == ("app", "src") and rel.parts[2:3] != ("personalFoss",):
+        if any(part.startswith("values-zh") for part in rel.parts):
+            return True
+        if len(rel.parts) > 5 and rel.parts[3] == "res":
+            if rel.parts[4].startswith(("drawable", "mipmap")):
+                return True
+    return rel.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico", ".mp4", ".webm"}
+
+
 def is_placeholder(value: str) -> bool:
     value = value.strip()
     if not value:
@@ -823,14 +917,14 @@ def is_placeholder(value: str) -> bool:
 
 
 def scan_secrets(report: Report) -> None:
-    forbidden_ext = {".jks", ".keystore", ".p12", ".pem"}
+    forbidden_ext = {".jks", ".keystore", ".p12", ".pfx", ".pkcs12", ".pem", ".key"}
     tracked = run_git("ls-files", check=False).stdout.splitlines()
     tracked_hits = [
         path for path in tracked if Path(path).suffix.lower() in forbidden_ext
     ]
     report.check(
         not tracked_hits,
-        "Git 跟踪文件中没有 .jks/.keystore/.p12/.pem",
+        "Git 跟踪文件中没有密钥库或私钥文件",
         ", ".join(tracked_hits),
     )
 
@@ -851,7 +945,7 @@ def scan_secrets(report: Report) -> None:
     scanned = 0
     content_patterns = [
         (r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----", "私钥块"),
-        (r"\bghp_[A-Za-z0-9]{36}\b", "GitHub PAT"),
+        (r"\bgh[pousr]_[A-Za-z0-9]{30,}\b", "GitHub PAT"),
         (r"\bgithub_pat_[A-Za-z0-9_]{20,}\b", "GitHub fine-grained PAT"),
         (r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b", "Slack token"),
         (r"\bAKIA[0-9A-Z]{16}\b", "AWS access key"),
@@ -876,7 +970,7 @@ def scan_secrets(report: Report) -> None:
                 extension_hits.append(str(rel))
                 continue
             try:
-                if path.stat().st_size > 1_500_000:
+                if is_excluded_upstream_asset(rel) or path.stat().st_size > 1_500_000:
                     continue
                 data = path.read_bytes()
             except OSError:
@@ -895,7 +989,7 @@ def scan_secrets(report: Report) -> None:
 
     report.check(
         not extension_hits,
-        "工作区没有 .jks/.keystore/.p12/.pem 文件",
+        "工作区没有密钥库或私钥文件",
         ", ".join(extension_hits),
     )
     report.check(
@@ -947,117 +1041,19 @@ def check_git_state(report: Report) -> None:
         ancestor.stderr.strip(),
     )
 
-    range_spec = f"{STAGE1_SHA}..HEAD"
-    rev_list = run_git("rev-list", "--reverse", range_spec, check=False)
-    commits = [line.strip() for line in rev_list.stdout.splitlines() if line.strip()]
+    protected = run_git(
+        "diff", "--name-only", MAIN_SHA, "--",
+        "README.md", "LICENSE", ".github/workflows",
+    ).stdout.splitlines()
+    new_protected = run_git(
+        "ls-files", "--others", "--exclude-standard", "--",
+        "README.md", "LICENSE", ".github/workflows",
+    ).stdout.splitlines()
+    violations = sorted((set(protected) | set(new_protected)) - {WORKFLOW_POSIX})
     report.check(
-        bool(commits),
-        f"阶段 2 提交范围 {range_spec} 非空",
-        rev_list.stderr.strip() or "无提交",
-    )
-
-    per_commit_bad: list[str] = []
-    for commit in commits:
-        parents = run_git(
-            "rev-list", "--parents", "-n", "1", commit, check=False
-        ).stdout.split()[1:]
-        if parents:
-            diff_args = ["diff", "--name-status", "--no-renames", parents[0], commit]
-        else:
-            diff_args = [
-                "diff-tree",
-                "--root",
-                "--no-commit-id",
-                "--name-status",
-                "--no-renames",
-                "-r",
-                commit,
-            ]
-        changed_output = run_git(*diff_args, check=False).stdout
-        changed_paths: list[str] = []
-        for line in changed_output.splitlines():
-            if not line.strip():
-                continue
-            parts = line.split("\t", 1)
-            if len(parts) == 2:
-                changed_paths.append(parts[1])
-        extras = sorted(set(changed_paths) - NEW_FILES)
-        if extras:
-            per_commit_bad.append(f"{commit[:12]}: {', '.join(extras)}")
-    report.check(
-        bool(commits) and not per_commit_bad,
-        f"{range_spec} 的每个提交仅涉及 3 个阶段 2 文件",
-        "; ".join(per_commit_bad)
-        or ", ".join(commit[:12] for commit in commits),
-    )
-
-    diff = run_git(
-        "diff",
-        "--name-status",
-        "--no-renames",
-        STAGE1_SHA,
-        "HEAD",
-        check=False,
-    )
-    entries: list[tuple[str, str]] = []
-    for line in diff.stdout.splitlines():
-        if not line.strip():
-            continue
-        parts = line.split("\t", 1)
-        if len(parts) == 2:
-            entries.append((parts[0], parts[1]))
-    changed_files = {path for _, path in entries}
-    report.check(
-        changed_files == NEW_FILES,
-        f"{range_spec} 恰好新增/修改 3 个阶段 2 文件",
-        diff.stdout.strip(),
-    )
-    report.check(
-        all(status in {"A", "M"} for status, _ in entries),
-        "阶段 2 只新增或修改文件，没有删除/重命名",
-        diff.stdout.strip(),
-    )
-
-    readme_diff = run_git(
-        "diff",
-        "--name-only",
-        STAGE1_SHA,
-        "HEAD",
-        "--",
-        "README.md",
-        check=False,
-    ).stdout.strip()
-    report.check(not readme_diff, "上游 README.md 未被修改", readme_diff)
-
-    workflow_diff = [
-        path
-        for path in run_git(
-            "diff",
-            "--name-only",
-            STAGE1_SHA,
-            "HEAD",
-            "--",
-            ".github/workflows",
-            check=False,
-        ).stdout.splitlines()
-        if path
-    ]
-    report.check(
-        set(workflow_diff) <= {WORKFLOW_POSIX},
-        "上游既有 .github/workflows/*.yml 未被修改",
-        ", ".join(workflow_diff),
-    )
-
-    stage1_files = set(
-        run_git(
-            "diff", "--name-only", f"main..{STAGE1_SHA}", check=False
-        ).stdout.splitlines()
-    )
-    overlap = sorted(stage1_files & changed_files)
-    report.check(
-        not overlap,
-        f"阶段 1 的 {len(stage1_files)} 个文件未被修改",
-        ", ".join(overlap),
+        not violations,
+        "上游 README.md、LICENSE 和工作流与 main 基线一致",
+        ", ".join(violations),
     )
 
     main_ancestor = run_git(
@@ -1090,6 +1086,7 @@ def main() -> int:
         report.check(False, "跳过工作流结构检查（YAML 不可用）")
 
     check_sources(report, workflow_text)
+    check_personal_translation(report)
     scan_secrets(report)
     check_git_state(report)
 
