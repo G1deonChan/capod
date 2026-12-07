@@ -583,6 +583,7 @@ jobs:
             printf '本构建为个人使用，不提供任何担保，也不代表上游作者 d4rken 的官方发布。AirPods 是 Apple Inc. 的商标。\n'
           } > "$NOTES"
           gh release create "$RELEASE_TAG" "$APK_PATH" "$APK_SHA256_PATH" \
+            --repo "${GITHUB_REPOSITORY}" \
             --title "CAPod Personal ${VERSION_NAME}" \
             --notes-file "$NOTES" \
             --target "$(git rev-parse HEAD)"

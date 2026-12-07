@@ -612,9 +612,10 @@ def check_workflow_structure(report: Report, workflow: dict[str, Any], text: str
         run = step_run(release)
         report.check(
             "gh release create" in run
+            and '--repo "${GITHUB_REPOSITORY}"' in run
             and "personal-v" in text
             and "--notes-file" in run,
-            "发布步骤创建唯一 Tag 并上传 Notes",
+            "发布步骤显式指向当前 Fork 仓库、创建唯一 Tag 并上传 Notes",
         )
         report.check(
             "GPL-3.0" in run and "d4rken" in run and "源码" in run,
